@@ -44,7 +44,6 @@ Hamiltonian = DFTB {     # DFTB Hamiltonian
 }
 
 Interactions{
-  KSymmetry = No 
   ElectronPhoton{
       Coupling [eV] = Constant { 4.0 }
       PhotonFrequency [eV] = 2.0

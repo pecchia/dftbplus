@@ -54,6 +54,7 @@ hamiltonian = dftb {
    0   0   1
    0.0 0.5 0.0
   }
+  ReduceKPointsByInversion = Yes
 
   Electrostatics = Poisson {
     MinimalGrid [Angstrom] = 0.3 0.2 0.3
@@ -79,7 +80,6 @@ hamiltonian = dftb {
 }
 
 Interactions{
-  KSymmetry = Yes
   ElectronPhonon{
     Elastic = Diagonal{
       Coupling [eV] = Constant { 1.00 }
