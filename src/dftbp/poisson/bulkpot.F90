@@ -17,15 +17,15 @@
 
 module dftbp_poisson_bulkpot
  use dftbp_common_accuracy, only : dp
- use dftbp_common_constants, only : Bohr__AA
+ use dftbp_common_constants, only : Bohr__AA, pi
  use dftbp_common_globalenv, only : stdOut
  use dftbp_io_message, only : warning
  use dftbp_poisson_gallocation, only : log_gallocate, log_gdeallocate
  use dftbp_poisson_gewald, only : getalpha, rezvol, long_pot, short_pot
  use dftbp_poisson_mpi_poisson, only : id0
  use dftbp_poisson_parameters, only : deltaR_max, ncont, poissacc, readbulk, contdir, iatc,&
-      & overrbulkbc, dmin
- use dftbp_poisson_structure, only : period, izp, x, dqmat, period_dir, uhubb, nshells
+      & overrbulkbc, dmin, fixed_renorm
+ use dftbp_poisson_structure, only : izp, x, dqmat, period_dir, uhubb, nshells
 
  implicit none
  private
@@ -408,8 +408,13 @@ Subroutine compbulk_pot_ewald(phi_bulk, m)
   ! choose good convergence parameter alpha
   alpha = getalpha(basis)
 
+  ! Only the first PL: the Ewald lattice along c has period L_PL, so the second contact PL is a
+  ! periodic image of the first. (Bug fix, 2026-11-21: iend was iatc(2,m), the end of the
+  ! 2-PL contact, which counted every charge twice and doubled the Ewald face values of the bulk
+  ! potential, while the bulk charge density uses one PL. This shifted the bulk-potential BC of
+  ! the device with respect to the contact shifts.)
   istart = iatc(3,m)
-  iend = iatc(2,m)
+  iend = iatc(3,m) + phi_bulk(m)%natm_PL - 1
 
   !npid = int( (iatc(2,m)-iatc(3,m)+1)/numprocs )
   !istart = iatc(3,m)+id*npid
@@ -666,6 +671,7 @@ subroutine set_bulk_rhs(phi_bulk,cont)
   integer :: cont
 
   real(dp) :: tmp,dl(3),xmin(3),xmax(3)
+  real(dp) :: normFac, normVol
   real(dp) :: xi(3), deltaR
   real(dp) :: amin, bmin, cmin
 
@@ -683,13 +689,13 @@ subroutine set_bulk_rhs(phi_bulk,cont)
   c(2)=phi_bulk(m)%b
   c(3)=phi_bulk(m)%c
 
-  if (period) then
-     rag(1) = 1
-     rag(2) = 1
-  else
-     rag(1) = 0
-     rag(2) = 0
-  endif
+  ! Periodicity of the lateral directions a, b must be taken per direction, as charge_density does
+  ! for the device. (Fix 2026-11-23: the global flag period is set to .false. by any
+  ! OverrideDefaultBC, so with e.g. Dirichlet on y the periodic x direction was folded with
+  ! modulo(i, na+1) and the duplicated plane was never copied: the bulk PL got a spurious net
+  ! charge and the bulk potential an offset, the old Si n-i-n interface discontinuity.)
+  rag(1) = merge(1, 0, period_dir(c(1)))
+  rag(2) = merge(1, 0, period_dir(c(2)))
   rag(3) = 1
 
   na=phi_bulk(m)%iparm(14) - rag(1)
@@ -724,6 +730,29 @@ subroutine set_bulk_rhs(phi_bulk,cont)
         endif
       enddo
 
+      ! Normalisation of exp(-tau r). With NumericalNorm (fixed_renorm = .false.) it is summed on
+      ! this bulk grid over the same points used below, so that each shell puts exactly dQ on the
+      ! grid, as renorm does for the device. (Fix 2026-11-21: the bulk always used the analytic
+      ! 8pi/tau^3. A PL that is not neutral on the grid gives a potential bowl growing as L^2 in
+      ! a long device, so device and bulk must use the same normalisation.)
+      if (fixed_renorm) then
+        normFac = 0.5d0 * tmp**3
+      else
+        normVol = 0.0_dp
+        do i = imin(1), imax(1)
+          xi(c(1)) = amin + i*dl(1)
+          do j = imin(2), imax(2)
+            xi(c(2)) = bmin + j*dl(2)
+            do k = imin(3), imax(3)
+              xi(c(3)) = cmin + k*dl(3)
+              deltaR = sqrt(dot_product(xi-x(:,atom), xi-x(:,atom)))
+              normVol = normVol + exp(-tmp*deltaR) * dl(1)*dl(2)*dl(3)
+            end do
+          end do
+        end do
+        normFac = 4.0_dp * Pi / normVol
+      end if
+
       ! compute the charge density on the grid points
       do i = imin(1),imax(1)
 
@@ -754,8 +783,8 @@ subroutine set_bulk_rhs(phi_bulk,cont)
              ! add charge density contrib
 
              phi_bulk(m)%rhs(ii,jj,kk) = phi_bulk(m)%rhs(ii,jj,kk) &
-                  -0.5d0* dQmat(l,atom)* (tmp**3)*exp(-tmp*deltaR)
-             !rhs contains -4*pi in normalization term: -4pi*tau^3/(8pi) = -0.5*tau^3
+                  - normFac * dQmat(l,atom) * exp(-tmp*deltaR)
+             !rhs contains -4*pi in normalization term
 
            end do
 
@@ -765,10 +794,8 @@ subroutine set_bulk_rhs(phi_bulk,cont)
     end do
   end do
 
-  if (period) then
-    phi_bulk(m)%rhs(na+rag(1),:,:) = phi_bulk(m)%rhs(1,:,:)
-    phi_bulk(m)%rhs(:,nb+rag(2),:) = phi_bulk(m)%rhs(:,1,:)
-  endif
+  if (period_dir(c(1))) phi_bulk(m)%rhs(na+rag(1),:,:) = phi_bulk(m)%rhs(1,:,:)
+  if (period_dir(c(2))) phi_bulk(m)%rhs(:,nb+rag(2),:) = phi_bulk(m)%rhs(:,1,:)
 
   if (dir.gt.0) phi_bulk(m)%rhs(:,:,nc+rag(3)) = phi_bulk(m)%rhs(:,:,1)
   if (dir.lt.0) phi_bulk(m)%rhs(:,:,1) = phi_bulk(m)%rhs(:,:,nc+rag(3))

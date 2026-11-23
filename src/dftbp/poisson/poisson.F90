@@ -396,6 +396,8 @@ subroutine mudpack_drv(env, SCC_in, V_L_atm, grad_V, iErr)
  integer :: isx, jsy, ksz
 
  integer :: na,nb,nc, cont_mem
+ integer :: ml
+ real(kind=dp) :: faceDist
  character(50) :: BCinfo
  !e.g.: tmpdir (1) = 0 if there aren't two or more contacts in the same "x direction"
 
@@ -582,12 +584,14 @@ case(GetPOT)     !Poisson called in order to calculate potential in SCC
        iparm(7) = 1 - booltoint(period_dir(3))
 
        if (period) then
-          ! override Dirichlet on 2 opposite faces with smallest area
-          na = iparm(14)
-          nb = iparm(15)
-          nc = iparm(16)
-          overrideBC( 2*minloc( (/nb*nc,na*nc,na*nb/),1 )-1 ) = 1
-          overrideBC( 2*minloc( (/nb*nc,na*nc,na*nb/),1 )   ) = 1
+          ! override Dirichlet on the 2 opposite faces that get the Ewald values
+          ml = ewaldFaceDir(iparm, fparm, faceDist)
+          overrideBC(2*ml-1) = 1
+          overrideBC(2*ml) = 1
+          if (id0 .and. niter_.eq.1 .and. verbose.gt.30) then
+            write(stdOut, "(A,I0,A,F8.3,A)") ' Ewald Dirichlet faces normal to direction ', ml,&
+                & ', closest atom at ', faceDist*Bohr__AA, ' A'
+          end if
        end if
 
     end if
@@ -650,7 +654,13 @@ case(GetPOT)     !Poisson called in order to calculate potential in SCC
     mgopt(1) = 0                            !Default multigrid with w-cycles
 
     !--------------------------------------------------------------------------
-    if (cluster.and.period .and. niter_.eq.1) then
+    ! Fully periodic box: the singular periodic problem is made regular by Dirichlet conditions on
+    ! two opposite faces, set from Ewald sums of the current charges. These values must be
+    ! recomputed at every SCC step. (Bug fix, 2026-11-21: they were computed only at the first
+    ! call, i.e. from the initial charges, which are zero for a neutral start, and then stayed
+    ! frozen in phi_. This gave phi = 0 on faces cutting through the structure, a potential that
+    ! is not periodic, and wrong contact shifts in contactHamiltonian calculations.)
+    if (cluster.and.period) then
       call env%globalTimer%startTimer(globalTimers%poissonEwald)
       if (id0) then
         call set_phi_periodic(phi_,iparm,fparm)
@@ -1780,7 +1790,8 @@ subroutine save_pot(iparm,fparm,dlx,dly,dlz,phi,rhs)
    ny=iparm(15)
    nz=iparm(16)
 
-   ml = minloc( (/ny*nz,nx*nz,nx*ny/), 1 )
+   ! must be the same faces made Dirichlet through overrideBC in mudpack_drv
+   ml = ewaldFaceDir(iparm, fparm)
 
    select case(ml)
    case(1)
@@ -1799,12 +1810,17 @@ subroutine save_pot(iparm,fparm,dlx,dly,dlz,phi,rhs)
 
    tol = 1.0d-5
 
+   ! Grid point coordinates on the Ewald faces. (Bug fix, 2026-11-21: all three coordinates were
+   ! built as fparm(1) + (k-1)*dl, so the Ewald potential was evaluated off the faces.)
    do k = 1, nz, stepz
-     zk = fparm(1) + (k-1)*dlz
+     zk = fparm(5) + (k-1)*dlz
      do j = 1, ny, stepy
-       yj = fparm(1) + (k-1)*dly
+       yj = fparm(3) + (j-1)*dly
        do i = 1, nx, stepx
-         xi = fparm(1) + (k-1)*dlx
+         xi = fparm(1) + (i-1)*dlx
+         ! phi keeps the previous solution and the atoms are accumulated below, so the face point
+         ! must be reset now that this routine is called at every SCC step
+         phi(i,j,k) = 0.0_dp
          do atom = iatm(1), iatm(2)
 
             distR(1) = xi - x(1,atom)
@@ -1838,6 +1854,53 @@ subroutine save_pot(iparm,fparm,dlx,dly,dlz,phi,rhs)
 
 
  end subroutine set_phi_periodic
+
+
+ !> Direction normal to the two opposite faces that get Dirichlet values from Ewald sums in a fully
+ !> periodic box. The analytic Ewald + Slater value is least accurate close to an atom, whose
+ !> density the grid only resolves approximately, so the faces farthest from all atoms are chosen
+ !> (e.g. in vacuum for a 2D material). Distances equal within one grid step are resolved by the
+ !> smaller face area, as in the previous area-only rule.
+ function ewaldFaceDir(iparm, fparm, faceDist) result(dir)
+
+   !> Multigrid integer parameters (grid sizes in 14:16)
+   integer, intent(in) :: iparm(:)
+
+   !> Multigrid real parameters (box bounds in 1:6)
+   real(dp), intent(in) :: fparm(:)
+
+   !> Distance of the closest atom from the chosen faces
+   real(dp), intent(out), optional :: faceDist
+
+   !> Chosen direction (1, 2 or 3)
+   integer :: dir
+
+   real(dp) :: dMin(3), dl(3), boxLen, xRel
+   integer :: area(3), dd, atom
+
+   area(:) = [iparm(15)*iparm(16), iparm(14)*iparm(16), iparm(14)*iparm(15)]
+   do dd = 1, 3
+     boxLen = fparm(2*dd) - fparm(2*dd-1)
+     dl(dd) = boxLen / real(iparm(13+dd) - 1, dp)
+     dMin(dd) = boxLen
+     do atom = iatm(1), iatm(2)
+       xRel = modulo(x(dd,atom) - fparm(2*dd-1), boxLen)
+       dMin(dd) = min(dMin(dd), xRel, boxLen - xRel)
+     end do
+   end do
+
+   dir = 1
+   do dd = 2, 3
+     if (dMin(dd) > dMin(dir) + max(dl(dd), dl(dir))) then
+       dir = dd
+     else if (abs(dMin(dd) - dMin(dir)) <= max(dl(dd), dl(dir)) .and. area(dd) < area(dir)) then
+       dir = dd
+     end if
+   end do
+
+   if (present(faceDist)) faceDist = dMin(dir)
+
+ end function ewaldFaceDir
 
 
 
