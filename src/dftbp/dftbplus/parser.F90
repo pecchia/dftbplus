@@ -198,6 +198,13 @@ contains
       input%transpar%idxdevice(2) = input%geom%nAtom
     end if
 
+    ! Interactions change the default k-point reduction by inversion, which is needed when the
+    ! k-mesh is generated inside the Hamiltonian block
+    call getChild(root, "Interactions", child, requested=.false.)
+    if (associated(child)) then
+      call readLegacyKSymmetry(child, input%ctrl%tReduceByKInversion)
+    end if
+
     ! electronic Hamiltonian
     call getChildValue(root, "Hamiltonian", hamNode)
     call readHamiltonian(hamNode, input%ctrl, input%geom, input%slako, input%transpar,&
@@ -207,17 +214,21 @@ contains
     call getChild(root, "Interactions", child, requested=.false.)
     if (associated(child)) then
       !call detailedError(child, "Be patient... Dephasing feature will be available soon!")
-      call readInteractions(child, input%slako%orb, input%geom, input%transpar, input%ginfo%tundos, &
-            & input%ctrl%tReduceByKInversion)
+      call readInteractions(child, input%slako%orb, input%geom, input%transpar, input%ginfo%tundos)
 
+      ! libnegf must know whether the k-mesh contains only one of each (k, -k) pair
+      input%ginfo%tundos%tKSymmetry = input%ctrl%tReduceByKInversion
+
+      tInelasticTransport = .false.
       if (allocated(input%ginfo%tundos%elph)) then
          if (any(input%ginfo%tundos%elph(:)%wq > 0.0_dp)) then
             tInelasticTransport = .true.
          end if
       end if
 
-      ! read k-sampling again for non-symmetric reduction
-      call readKPoints(hamNode, input%ctrl, input%geom, tBadIntegratingKPoints, tInelasticTransport)
+      ! read k-sampling again to check that it is compatible with inelastic interactions
+      call readKPoints(hamNode, input%ctrl, input%geom, tBadIntegratingKPoints, tInelasticTransport,&
+          & isBiasedTransport(input%transpar))
     end if
 
   #:else
@@ -1579,7 +1590,11 @@ contains
     call getChildValue(node, "Charge", ctrl%nrChrg, 0.0_dp)
 
     ! K-Points
+  #:if WITH_TRANSPORT
+    call readKPoints(node, ctrl, geo, tBadIntegratingKPoints, tNonEqTransport=isBiasedTransport(tp))
+  #:else
     call readKPoints(node, ctrl, geo, tBadIntegratingKPoints)
+  #:endif
 
     call getChild(node, "OrbitalPotential", child, requested=.false.)
     if (associated(child)) then
@@ -1937,7 +1952,11 @@ contains
     call getChildValue(node, "Charge", ctrl%nrChrg, 0.0_dp)
 
     ! K-Points
+  #:if WITH_TRANSPORT
+    call readKPoints(node, ctrl, geo, tBadIntegratingKPoints, tNonEqTransport=isBiasedTransport(tp))
+  #:else
     call readKPoints(node, ctrl, geo, tBadIntegratingKPoints)
+  #:endif
 
     ! Dispersion
     call getChildValue(node, "Dispersion", value1, "", child=child, &
@@ -2710,7 +2729,8 @@ contains
 
 
   !> K-Points
-  subroutine readKPoints(node, ctrl, geo, tBadIntegratingKPoints, tInelasticTransport)
+  subroutine readKPoints(node, ctrl, geo, tBadIntegratingKPoints, tInelasticTransport,&
+      & tNonEqTransport)
 
     !> Relevant node in input tree
     type(fnode), pointer :: node
@@ -2727,6 +2747,9 @@ contains
     !> Whether there is an inelastic transport mechanism: Need an homogeneus grid sampling
     logical, intent(in), optional :: tInelasticTransport
 
+    !> Whether contacts are at different potentials (non-equilibrium density matrix)
+    logical, intent(in), optional :: tNonEqTransport
+
     integer :: ii
     character(lc) :: errorStr
 
@@ -2736,7 +2759,8 @@ contains
     ! K-Points
     if (geo%tPeriodic) then
 
-      call getEuclideanKSampling(tBadIntegratingKPoints, ctrl, node, geo, tInelasticTransport)
+      call getEuclideanKSampling(tBadIntegratingKPoints, ctrl, node, geo, tInelasticTransport,&
+          & tNonEqTransport)
 
     else if (geo%tHelical) then
 
@@ -2767,7 +2791,8 @@ contains
 
 
   !> K-points in Euclidean space
-  subroutine getEuclideanKSampling(tBadIntegratingKPoints, ctrl, node, geo, tInelasticTransport)
+  subroutine getEuclideanKSampling(tBadIntegratingKPoints, ctrl, node, geo, tInelasticTransport,&
+      & tNonEqTransport)
 
     !> Is this k-point grid usable to integrate properties like the energy, charges, ...?
     logical, intent(out) :: tBadIntegratingKPoints
@@ -2784,9 +2809,13 @@ contains
     !> Whether there is an inelastic transport mechanism: Need an homogeneus grid sampling
     logical, intent(in), optional :: tInelasticTransport
 
+    !> Whether contacts are at different potentials (non-equilibrium density matrix)
+    logical, intent(in), optional :: tNonEqTransport
 
-    type(fnode), pointer :: value1, child
+
+    type(fnode), pointer :: value1, child, field
     type(string) :: buffer, modifier
+    logical :: tReduceDefault
     integer :: ind, ii, jj, kk
     real(dp) :: coeffsAndShifts(3, 4)
     real(dp) :: rTmp3(3)
@@ -2841,6 +2870,23 @@ contains
           end if
         end if
       end if
+
+      ! Time reversal symmetry, E(k) = E(-k), allows to keep only one of each (k, -k) pair. This
+      ! does not hold with spin-orbit coupling, nor for the density matrix of a biased system
+      ! computed with Green's functions, where rho(-k) /= rho(k)^*.
+      tReduceDefault = ctrl%tReduceByKInversion .and. .not. ctrl%tSpinOrbit
+      if (present(tNonEqTransport)) then
+        if (tNonEqTransport .and. ctrl%solver%isolver == electronicSolverTypes%GF) then
+          tReduceDefault = .false.
+        end if
+      end if
+      call getChildValue(node, "ReduceKPointsByInversion", ctrl%tReduceByKInversion,&
+          & tReduceDefault, child=field)
+      if (ctrl%tReduceByKInversion .and. ctrl%tSpinOrbit) then
+        call detailedError(field, "K-points can not be reduced by inversion with spin-orbit&
+            & coupling")
+      end if
+
       call getSuperSampling(coeffsAndShifts(:,1:3), modulo(coeffsAndShifts(:,4), 1.0_dp),&
             & ctrl%kPoint, ctrl%kWeight, reduceByInversion=ctrl%tReduceByKInversion)
       ctrl%nKPoint = size(ctrl%kPoint, dim=2)
@@ -6588,7 +6634,7 @@ contains
   end subroutine getContactVector
 
   !> Read block for electron-phonon interactions
-  subroutine readInteractions(node, orb, geom, tp, tundos, tReduceByKInversion)
+  subroutine readInteractions(node, orb, geom, tp, tundos)
 
     !> Input tree node
     type(fnode), pointer :: node
@@ -6604,10 +6650,6 @@ contains
 
     !> Parameters of tunneling and dos calculation
     type(TNEGFTunDos), intent(inout) :: tundos
-
-    !> Controls whether the k-sampling should be reduced by inversion symmetry
-    logical, intent(inout) :: tReduceByKInversion
-
 
     type(fnode), pointer :: value1, child
     type(fnodeList), pointer :: children_elpt
@@ -6629,11 +6671,49 @@ contains
       end if
     end do
 
-    ! k -> -k symmetry is global: the k-mesh is either fully generated or reduced by inversion
-    call getChildValue(node, "KSymmetry", tundos%tKSymmetry, .false.)
-    tReduceByKInversion = tundos%tKSymmetry
-
   end subroutine readInteractions
+
+
+  !> Default k-point reduction by inversion, when an Interactions block is present. The k-mesh is
+  !> fully generated unless the (deprecated) KSymmetry keyword says otherwise. The value can be
+  !> overridden by ReduceKPointsByInversion in the Hamiltonian block.
+  subroutine readLegacyKSymmetry(node, tReduceByKInversion)
+
+    !> Interactions node in the input tree
+    type(fnode), pointer :: node
+
+    !> Default for the k-point reduction by inversion
+    logical, intent(out) :: tReduceByKInversion
+
+    type(fnode), pointer :: child
+
+    tReduceByKInversion = .false.
+    call getChild(node, "KSymmetry", child, requested=.false.)
+    if (associated(child)) then
+      call getChildValue(node, "KSymmetry", tReduceByKInversion)
+      call detailedWarning(child, "KSymmetry is deprecated, use ReduceKPointsByInversion in the&
+          & Hamiltonian block instead")
+    end if
+
+  end subroutine readLegacyKSymmetry
+
+
+  !> Whether the contacts of a transport calculation are at different potentials
+  function isBiasedTransport(tp) result(isBiased)
+
+    !> Transport parameters
+    type(TTransPar), intent(in) :: tp
+
+    !> True if any two contacts have different potentials
+    logical :: isBiased
+
+    isBiased = .false.
+    if (.not. tp%defined) return
+    if (.not. allocated(tp%contacts)) return
+    if (size(tp%contacts) < 2) return
+    isBiased = maxval(tp%contacts(:)%potential) - minval(tp%contacts(:)%potential) > epsilon(1.0_dp)
+
+  end function isBiasedTransport
 
 
   !> Read block for electron-phonon interactions

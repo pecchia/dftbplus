@@ -1275,6 +1275,8 @@ To select the DFTB Hamiltonian you must set \is{Hamiltonian =
   \kw{Chimes} & p & & & \\
   \kw{KPointsAndWeights} &(4r)+|m& Periodic = Yes & - &
   \pref{sec:dftbp.KPointsAndWeights} \\
+  \kw{ReduceKPointsByInversion} &l& SupercellFolding & see text &
+  \pref{sec:dftbp.SupercellFolding} \\
   \kw{OrbitalPotential} &m & SpinPolarisation $\neq$ \cb~ & \cb &
   \pref{sec:dftbp.OrbitalPotential} \\
   \kw{ReadInitialCharges} &l& SCC = Yes & No & \\
@@ -1498,6 +1500,10 @@ To select the DFTB Hamiltonian you must set \is{Hamiltonian =
   See p.~\pref{sec:dftbp.KPointsAndWeights}. For automatically generated
   $k$-point grids the modifier should not be set.
 
+\item[\is{ReduceKPointsByInversion}] Whether only one $k$-point of each
+  $(\mathbf{k}, -\mathbf{k})$ pair is kept in a \is{SupercellFolding}
+  grid. See p.~\pref{sec:dftbp.SupercellFolding} for the default.
+
 \item[\is{OrbitalPotential}] Specifies which (if any) orbitally
   dependant contributions should be added to the DFTB energy and
   band structure. See p.~\pref{sec:dftbp.OrbitalPotential}.
@@ -1666,6 +1672,8 @@ library.
   \kw{Solver} &m& & RelativelyRobust\cb  & \pref{sec:dftbp.Solver} \\
   \kw{Filling} &m&  & Fermi\cb & \pref{sec:dftbp.Filling} \\
   \kw{KPointsAndWeights} &(4r)+|m& Periodic = Yes & - & \pref{sec:dftbp.KPointsAndWeights} \\
+  \kw{ReduceKPointsByInversion} &l& SupercellFolding & see text &
+  \pref{sec:dftbp.SupercellFolding} \\
 \end{ptable}
 
 \begin{description}
@@ -1722,6 +1730,10 @@ library.
   special $k$-points to be used for the Bril\-louin-zone integration.
   See p.~\pref{sec:dftbp.KPointsAndWeights}. For automatically generated
   $k$-point grids the modifier should not be set.
+
+\item[\is{ReduceKPointsByInversion}] Whether only one $k$-point of each
+  $(\mathbf{k}, -\mathbf{k})$ pair is kept in a \is{SupercellFolding}
+  grid. See p.~\pref{sec:dftbp.SupercellFolding} for the default.
 \end{description}
 
 \begin{verbatim}
@@ -2589,7 +2601,20 @@ k-points in the Brillouin zone related to points that would occur in
 an enlarged supercell repeating of the current unit cell.  If two
 $k$-points in the BZ are related by inversion, only one (with double
 weight) is used (in the absence of spin-orbit coupling this is
-permitted by time reversal symmetry). The \iscb{SupercellFolding}
+permitted by time reversal symmetry). This reduction is controlled by
+the \is{ReduceKPointsByInversion} keyword of the Hamiltonian
+block. Its default is \is{Yes}, except
+\begin{itemize}
+\item with \is{SpinOrbit} coupling, where the reduction is not allowed;
+\item with the \is{GreensFunction} solver when the contacts of a
+  transport calculation are at different potentials, as the
+  non-equilibrium density matrix does not satisfy
+  $\rho(-\mathbf{k}) = \rho(\mathbf{k})^*$;
+\item when an \is{Interactions} block is present (transport with
+  electron-phonon or electron-photon coupling). The deprecated
+  \is{KSymmetry} keyword of that block sets the default in this case.
+\end{itemize}
+The \iscb{SupercellFolding}
 method expects 9 integers and 3 real values as parameters:
 \begin{equation*}
   \begin{array}{ccc}
