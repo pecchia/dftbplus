@@ -2614,6 +2614,25 @@ block. Its default is \is{Yes}, except
   electron-phonon or electron-photon coupling). The deprecated
   \is{KSymmetry} keyword of that block sets the default in this case.
 \end{itemize}
+Setting \is{ReduceKPointsByInversion = Yes} explicitly in a biased
+transport calculation is allowed, but it is an approximation: the
+density matrix of the omitted points is taken as
+$\rho(-\mathbf{k}) \approx \rho(\mathbf{k})^*$. The error is
+\begin{equation*}
+  \rho(-\mathbf{k}) - \rho(\mathbf{k})^* = \frac{1}{2\pi}\int dE\,
+  \left[f_L(E) - f_R(E)\right]
+  \left[G^a\Gamma_L G^r - G^r\Gamma_L G^a\right]^T(\mathbf{k},E),
+\end{equation*}
+so it comes only from the bias window and grows with the applied
+bias. The $k$-points that are their own inversion partners, such as
+$\Gamma$, are computed exactly. For example, in a MoS$_2$ device the
+largest Mulliken charge difference to the full $k$-mesh was below
+$10^{-6}$ electrons up to 0.35~V and $2\times10^{-5}$ electrons at
+0.5~V. You can check the size of the error for a given system: restart
+from the converged charges of the reduced calculation with
+\is{ReduceKPointsByInversion = No}. The SCC error of the first
+iteration estimates the error of the reduction.
+
 The \iscb{SupercellFolding}
 method expects 9 integers and 3 real values as parameters:
 \begin{equation*}
